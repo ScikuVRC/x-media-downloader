@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "X Media Downloader",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Download X media as MP4/original, or open GIF posts in Snaplytics with the post URL filled in.",
   "permissions": [
     "downloads"
@@ -57,7 +57,7 @@
     },
     {
       "matches": [
-        "https://t.snaplytics.io/twitter-gif-downloader/*"
+        "https://*.snaplytics.io/twitter-gif-downloader/*"
       ],
       "js": [
         "snaplytics.js"

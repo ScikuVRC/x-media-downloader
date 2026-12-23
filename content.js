@@ -4,14 +4,20 @@
   const { isTwimgUrl, isMp4Variant, bestMp4, originalImageUrl, mediaKey, canonicalTweetUrl, isGifCandidate, escapeHtml } = self.XMD;
 
   const MAX_MEDIA = 1500;
-  const ARTICLE_SELECTOR = 'article[data-testid="tweet"]';
+  // X's current web client has no data-testid attributes and nests quoted posts as an <article>
+  // inside the quoting post's <article>. The data-testid selectors cover the older client.
+  const POST_SELECTOR = 'article:not(article article)';
+  const REPLY_SELECTOR = '[data-engagement-action="reply"], [data-testid="reply"]';
+  const PHOTO_SELECTOR = 'img[src*="pbs.twimg.com/media/"]';
+  const MEDIA_SELECTOR = `${PHOTO_SELECTOR}, video, img[src*="_video_thumb/"], [data-testid="tweetPhoto"]`;
   const MEDIA_TYPES = new Set(['photo', 'video', 'animated_gif']);
 
-  // key -> item, in insertion order (oldest first) so the cache can be trimmed.
+  // key -> { item, tweetIds }, in insertion order (oldest first) so the cache can be trimmed.
+  // One piece of media can belong to several posts (a repost and its original, for example).
   const mediaStore = new Map();
   // tweetId -> Set of keys
   const mediaByTweet = new Map();
-  const dirtyTweets = new Set();
+  let storeChanged = false;
   let toastTimer = 0;
 
   // Items arrive from the page via postMessage, which any script on x.com can send,
@@ -39,54 +45,41 @@
     };
   };
 
-  const indexItem = (key, item) => {
-    if (!item.tweetId) return;
-    if (!mediaByTweet.has(item.tweetId)) mediaByTweet.set(item.tweetId, new Set());
-    mediaByTweet.get(item.tweetId).add(key);
+  const linkToTweet = (key, tweetId) => {
+    if (!tweetId) return;
+    mediaStore.get(key).tweetIds.add(tweetId);
+    if (!mediaByTweet.has(tweetId)) mediaByTweet.set(tweetId, new Set());
+    const keys = mediaByTweet.get(tweetId);
+    if (keys.has(key)) return;
+    keys.add(key);
+    storeChanged = true;
   };
 
-  const unindexItem = (key, item) => {
-    const keys = mediaByTweet.get(item.tweetId);
-    if (!keys) return;
-    keys.delete(key);
-    if (!keys.size) mediaByTweet.delete(item.tweetId);
+  const evict = (key) => {
+    for (const tweetId of mediaStore.get(key).tweetIds) {
+      const keys = mediaByTweet.get(tweetId);
+      keys?.delete(key);
+      if (!keys?.size) mediaByTweet.delete(tweetId);
+    }
+    mediaStore.delete(key);
   };
-
-  // API items (with real ids and video variants) win over DOM-scraped ones.
-  const isBetter = (next, current) =>
-    (next.variants.length && !current.variants.length) ||
-    (next.id && !next.id.startsWith('dom-') && current.id.startsWith('dom-'));
 
   const mergeItems = (rawItems) => {
     for (const raw of rawItems || []) {
       const item = normalizeItem(raw);
       if (!item) continue;
       const key = mediaKey(item);
-      const current = mediaStore.get(key);
-
-      if (!current) {
-        mediaStore.set(key, item);
-        indexItem(key, item);
-        if (item.tweetId) dirtyTweets.add(item.tweetId);
-        continue;
+      const entry = mediaStore.get(key);
+      if (!entry) {
+        mediaStore.set(key, { item, tweetIds: new Set() });
+      } else if (item.variants.length > entry.item.variants.length || (item.id && !entry.item.id)) {
+        entry.item = { ...entry.item, ...item };
+        storeChanged = true;
       }
-
-      const merged = isBetter(item, current) ? { ...current, ...item } : { ...item, ...current };
-      merged.tweetId = current.tweetId || item.tweetId;
-      merged.tweetUrl = current.tweetUrl || item.tweetUrl;
-      if (merged.tweetId !== current.tweetId || merged.variants.length !== current.variants.length || merged.id !== current.id) {
-        unindexItem(key, current);
-        mediaStore.set(key, merged);
-        indexItem(key, merged);
-        if (merged.tweetId) dirtyTweets.add(merged.tweetId);
-      }
+      linkToTweet(key, item.tweetId);
     }
 
-    while (mediaStore.size > MAX_MEDIA) {
-      const [oldestKey, oldest] = mediaStore.entries().next().value;
-      mediaStore.delete(oldestKey);
-      unindexItem(oldestKey, oldest);
-    }
+    while (mediaStore.size > MAX_MEDIA) evict(mediaStore.keys().next().value);
   };
 
   window.addEventListener('message', (event) => {
@@ -97,16 +90,28 @@
     scheduleScan();
   });
 
-  const tweetIdFromArticle = (article) => {
-    for (const link of article.querySelectorAll('a[href*="/status/"]')) {
-      const match = link.getAttribute('href')?.match(/\/status\/(\d+)/);
-      if (match) return match[1];
-    }
-    return '';
+  const statusLinks = (article) => [...article.querySelectorAll('a[href*="/status/"]')];
+  const tweetIdFromLink = (link) => link?.getAttribute('href')?.match(/\/status\/(\d+)/)?.[1] || '';
+
+  // Quoted posts sit in a nested <article> and/or a role="link" wrapper. On a single-post page
+  // the post's own link comes after the quote, so "first link wins" would pick the wrong post.
+  const isInQuotedPost = (link, article) => {
+    if (link.closest('article') !== article) return true;
+    const wrapper = link.parentElement?.closest('[role="link"]');
+    return !!wrapper && article.contains(wrapper);
   };
 
+  const tweetIdFromArticle = (article) => {
+    const links = statusLinks(article);
+    return tweetIdFromLink(links.find(link => !isInQuotedPost(link, article)) || links[0]);
+  };
+
+  // The post's own id first, then any posts it quotes.
+  const tweetIdsInArticle = (article) =>
+    [...new Set([tweetIdFromArticle(article), ...statusLinks(article).map(tweetIdFromLink)])].filter(Boolean);
+
   const tweetUrlFromArticle = (article, tweetId = '') => {
-    for (const link of article.querySelectorAll('a[href*="/status/"]')) {
+    for (const link of statusLinks(article)) {
       const url = canonicalTweetUrl(link.getAttribute('href') || '');
       if (!url) continue;
       if (tweetId && !url.endsWith(`/status/${tweetId}`)) continue;
@@ -115,18 +120,21 @@
     return tweetId ? `https://x.com/i/status/${tweetId}` : '';
   };
 
-  const fallbackMediaFromArticle = (article, tweetId) => {
+  const fallbackMediaFromArticle = (article, ownTweetId) => {
     const result = [];
-    const tweetUrl = tweetUrlFromArticle(article, tweetId);
+    const tweetUrl = tweetUrlFromArticle(article, ownTweetId);
     const seen = new Set();
+    // Video thumbnails are served from the same /media/ path as photos; don't offer them as photos.
+    const posters = new Set([...article.querySelectorAll('video[poster]')].map(v => mediaKey({ imageUrl: v.poster })));
 
-    for (const img of article.querySelectorAll('img[src*="pbs.twimg.com/media/"]')) {
+    for (const img of article.querySelectorAll(PHOTO_SELECTOR)) {
       const src = img.currentSrc || img.src;
-      if (!src || seen.has(src)) continue;
+      if (!src || seen.has(src) || posters.has(mediaKey({ imageUrl: src }))) continue;
       seen.add(src);
+      const tweetId = tweetIdFromLink(img.closest('a[href*="/status/"]')) || ownTweetId;
       result.push({
         tweetId,
-        tweetUrl,
+        tweetUrl: tweetUrlFromArticle(article, tweetId),
         id: `dom-${src.split('/').pop().split('?')[0]}`,
         type: 'photo',
         imageUrl: originalImageUrl(src),
@@ -142,7 +150,7 @@
       if (!src || seen.has(src)) continue;
       seen.add(src);
       result.push({
-        tweetId,
+        tweetId: ownTweetId,
         tweetUrl,
         id: `dom-video-${result.length}`,
         type: 'video',
@@ -158,21 +166,23 @@
   };
 
   const getArticleMedia = (article) => {
-    const tweetId = tweetIdFromArticle(article);
-    const tweetUrl = tweetUrlFromArticle(article, tweetId);
     const map = new Map();
-    for (const key of mediaByTweet.get(tweetId) || []) {
-      const item = mediaStore.get(key);
-      if (item) map.set(key, item);
+    for (const tweetId of tweetIdsInArticle(article)) {
+      // Each item keeps the URL of the post it came from, so GIF opens a quoted post, not its quoter.
+      const tweetUrl = tweetUrlFromArticle(article, tweetId);
+      for (const key of mediaByTweet.get(tweetId) || []) {
+        if (!map.has(key)) map.set(key, { ...mediaStore.get(key).item, tweetId, tweetUrl });
+      }
     }
     // DOM fallback only fills gaps; it never duplicates or overrides API-captured media.
-    for (const raw of fallbackMediaFromArticle(article, tweetId)) {
+    for (const raw of fallbackMediaFromArticle(article, tweetIdFromArticle(article))) {
       const item = normalizeItem(raw);
       if (!item) continue;
       const key = mediaKey(item);
-      if (!map.has(key)) map.set(key, mediaStore.get(key) || item);
+      const known = mediaStore.get(key)?.item;
+      if (!map.has(key)) map.set(key, known ? { ...known, tweetId: item.tweetId, tweetUrl: item.tweetUrl } : item);
     }
-    return [...map.values()].map(item => ({ ...item, tweetUrl: item.tweetUrl || tweetUrl }));
+    return [...map.values()];
   };
 
   const supportsMp4 = (items) => items.some(item => item.variants?.some(isMp4Variant));
@@ -298,22 +308,20 @@
   };
 
   // Buttons stay enabled until media is known, then reflect what the post actually has.
-  const updateButtons = (article) => {
+  const updateButtons = (article, tweetId) => {
     const wrap = article.querySelector('.xmd-inline-wrap');
     if (!wrap) return;
+    wrap.dataset.xmdTweet = tweetId;
     const items = getArticleMedia(article);
     const known = items.length > 0;
     wrap.querySelector('[data-format="mp4"]')?.toggleAttribute('disabled', known && !supportsMp4(items));
     wrap.querySelector('[data-format="gif"]')?.toggleAttribute('disabled', known && !supportsGif(article, items));
   };
 
-  const injectIntoArticle = (article) => {
-    const hasMedia = article.querySelector('[data-testid="tweetPhoto"], video, img[src*="pbs.twimg.com/media/"]');
-    if (!hasMedia) return;
-
-    const reply = article.querySelector('[data-testid="reply"]');
-    const group = reply?.closest('div[role="group"]');
+  const injectIntoArticle = (article, tweetId) => {
+    const group = article.querySelector(REPLY_SELECTOR)?.closest('[role="group"]');
     if (!group) return;
+    if (!article.querySelector(MEDIA_SELECTOR) && !tweetIdsInArticle(article).some(id => mediaByTweet.has(id))) return;
 
     const wrap = document.createElement('span');
     wrap.className = 'xmd-inline-wrap';
@@ -326,22 +334,27 @@
       wrap.appendChild(btn);
     }
 
+    // Keep presses on the buttons from also opening the post.
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup']) {
+      wrap.addEventListener(type, (event) => event.stopPropagation());
+    }
+
     group.appendChild(wrap);
-    article.dataset.xmdInjected = '1';
-    article.dataset.xmdTweet = tweetIdFromArticle(article);
-    updateButtons(article);
+    updateButtons(article, tweetId);
   };
 
   let scanQueued = false;
   const scan = () => {
     scanQueued = false;
-    // Only articles we haven't handled yet; this runs on every DOM mutation.
-    document.querySelectorAll(`${ARTICLE_SELECTOR}:not([data-xmd-injected])`).forEach(injectIntoArticle);
-    // Refresh button state only for posts whose media changed since the last scan.
-    for (const tweetId of dirtyTweets) {
-      document.querySelectorAll(`${ARTICLE_SELECTOR}[data-xmd-tweet="${tweetId}"]`).forEach(updateButtons);
+    const refreshAll = storeChanged;
+    storeChanged = false;
+    for (const article of document.querySelectorAll(POST_SELECTOR)) {
+      const wrap = article.querySelector('.xmd-inline-wrap');
+      const tweetId = tweetIdFromArticle(article);
+      // X may re-render a post (dropping the buttons) or reuse its element for another post.
+      if (!wrap) injectIntoArticle(article, tweetId);
+      else if (refreshAll || wrap.dataset.xmdTweet !== tweetId) updateButtons(article, tweetId);
     }
-    dirtyTweets.clear();
   };
   const scheduleScan = () => {
     if (scanQueued) return;
@@ -351,7 +364,7 @@
 
   const observer = new MutationObserver(scheduleScan);
   const start = () => {
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
     scheduleScan();
   };
   if (document.documentElement) start();
@@ -360,7 +373,7 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.action !== 'xmd-get-page-media') return;
     scan();
-    const articles = [...document.querySelectorAll(ARTICLE_SELECTOR)];
+    const articles = [...document.querySelectorAll(POST_SELECTOR)];
     const seen = new Set();
     const visible = [];
     for (const article of articles) {

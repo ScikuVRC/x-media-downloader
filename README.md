@@ -1,6 +1,6 @@
 # X Media Downloader — Chrome Extension
 
-**Version 1.2.0** · Manifest V3 · Chrome 116+
+**Version 1.3.0** · Manifest V3 · Chrome 116+
 
 A Chrome extension for downloading photos, videos and GIFs from X / Twitter at the best quality X makes available.
 
@@ -35,7 +35,7 @@ Files are saved to your Downloads folder under `X-Media/`, named `<postID>-<medi
 
 **From the toolbar:** click the extension icon while on x.com or twitter.com. Press ↻ to rescan after scrolling.
 
-**GIF workflow:** click **GIF** on a post. A new tab opens `https://t.snaplytics.io/twitter-gif-downloader/`. About a second after the page finishes loading, the post URL is filled into the Tweet URL field. Check it, then press Download on Snaplytics. If Snaplytics changes its page so there's no clearly identifiable URL field, the extension leaves the page untouched rather than filling the wrong box, and you can paste the link yourself.
+**GIF workflow:** click **GIF** on a post. A new tab opens `https://tw.snaplytics.io/twitter-gif-downloader/`. About a second after the page finishes loading, the post URL is filled into the Tweet URL field. Check it, then press Download on Snaplytics. If Snaplytics changes its page so there's no clearly identifiable URL field, the extension leaves the page untouched rather than filling the wrong box, and you can paste the link yourself.
 
 ## Permissions
 
@@ -44,7 +44,7 @@ Files are saved to your Downloads folder under `X-Media/`, named `<postID>-<medi
 | `downloads` | Save media to your Downloads folder. |
 | `x.com`, `twitter.com` | Add the buttons to posts and let the popup read media on the current tab. |
 
-The extension also runs a small script on `t.snaplytics.io/twitter-gif-downloader/` to fill in the post URL. It only acts when the page was opened by the GIF button.
+The extension also runs a small script on Snaplytics' `/twitter-gif-downloader/` page (any `snaplytics.io` subdomain, because the site has moved between them) to fill in the post URL. It only acts when the page was opened by the GIF button.
 
 ## Privacy and security
 
@@ -72,6 +72,17 @@ The extension also runs a small script on `t.snaplytics.io/twitter-gif-downloade
 - Only download media you have the right or permission to save and use.
 
 ## Changelog
+
+### 1.3.0
+
+**Fixes**
+- Works with X's rebuilt web client. The GIF / MP4 / Original buttons and the toolbar popup find posts again; the older X layout is still supported.
+- Video and GIF links are read from X's new API format, so MP4 downloads work again.
+- GIF autofill works again after Snaplytics moved from `t.snaplytics.io` to `tw.snaplytics.io`.
+- Posts that quote another post are handled correctly: the quoted video can be downloaded, and GIF opens the quoted post rather than the one quoting it.
+- Reposted videos are matched to the original post.
+- Video thumbnails are no longer offered as photos while a video's details are still loading.
+- Buttons come back if X re-renders a post.
 
 ### 1.2.0
 
