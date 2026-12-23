@@ -4,7 +4,7 @@ importScripts('common.js');
 
 const { isTwimgUrl, bestMp4, originalImageUrl, extensionForImage, safeId, canonicalTweetUrl, isGifCandidate } = self.XMD;
 
-const SNAPLYTICS_GIF_URL = 'https://t.snaplytics.io/twitter-gif-downloader/';
+const SNAPLYTICS_GIF_URL = 'https://tw.snaplytics.io/twitter-gif-downloader/';
 
 function filenameFor(item, ext) {
   const tweet = safeId(item?.tweetId || 'x');

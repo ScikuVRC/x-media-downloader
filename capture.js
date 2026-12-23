@@ -3,6 +3,15 @@
 
   const postedFingerprints = new Set();
   const MAX_FINGERPRINTS = 4000;
+  const MAX_DEPTH = 40;
+
+  // X's current web client returns media on the post itself as `media_entities2`; the older
+  // one used `legacy.extended_entities.media`. The numeric suffix has changed before, so
+  // any `media_entities<N>` list is accepted.
+  const MEDIA_LIST_KEY = /^media_entities\d*$/;
+  const mediaListsOn = (obj) => Object.keys(obj)
+    .filter(key => MEDIA_LIST_KEY.test(key) && Array.isArray(obj[key]) && obj[key].length)
+    .map(key => obj[key]);
 
   const normalizeVariant = (variant) => {
     if (!variant || typeof variant.url !== 'string') return null;
@@ -51,7 +60,7 @@
     if ((obj.extended_entities || obj.entities) && (obj.id_str || obj.id)) {
       return String(obj.id_str || obj.id);
     }
-    if (obj.__typename === 'Tweet' && obj.rest_id) return String(obj.rest_id);
+    if (obj.rest_id && (obj.__typename === 'Tweet' || mediaListsOn(obj).length)) return String(obj.rest_id);
     if (obj.tweet_results?.result?.rest_id) return String(obj.tweet_results.result.rest_id);
     return inherited || '';
   };
@@ -77,13 +86,13 @@
     const seen = new WeakSet();
 
     const walk = (node, inheritedTweetId = '', depth = 0) => {
-      if (!node || typeof node !== 'object' || depth > 22) return;
+      if (!node || typeof node !== 'object' || depth > MAX_DEPTH) return;
       if (seen.has(node)) return;
       seen.add(node);
 
       const tweetId = findTweetId(node, inheritedTweetId);
 
-      const candidates = [];
+      const candidates = Array.isArray(node) ? [] : mediaListsOn(node);
       if (Array.isArray(node.extended_entities?.media)) candidates.push(node.extended_entities.media);
       if (Array.isArray(node.legacy?.extended_entities?.media)) candidates.push(node.legacy.extended_entities.media);
       if (Array.isArray(node.entities?.media) && node.entities.media.some(m => m?.video_info)) candidates.push(node.entities.media);
